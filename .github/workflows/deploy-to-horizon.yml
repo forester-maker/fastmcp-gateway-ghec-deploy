@@ -1,0 +1,72 @@
+name: Deploy to FastMCP Gateway
+
+# Pushes to main deploy production. Pull requests into main from this
+# repository deploy a preview, and closing the pull request removes it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+# One deployment at a time per target. A newer commit waits for the running
+# one instead of cancelling it, so Horizon never sees a half-finished upload.
+concurrency:
+  group: horizon-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'production' }}
+  cancel-in-progress: false
+
+env:
+  HORIZON_ORGANIZATION_ID: ${{ vars.HORIZON_ORGANIZATION_ID }}
+  HORIZON_PROJECT_ID: ${{ vars.HORIZON_PROJECT_ID }}
+  HORIZON_SERVER_NAME: ${{ vars.HORIZON_SERVER_NAME }}
+  # Optional build settings. Defaults: main.py:mcp, requirements.txt, repo root.
+  # Set HORIZON_DEPENDENCY_PATH to `auto` to let Horizon discover dependencies.
+  HORIZON_ENTRYPOINT: ${{ vars.HORIZON_ENTRYPOINT }}
+  HORIZON_DEPENDENCY_PATH: ${{ vars.HORIZON_DEPENDENCY_PATH }}
+  HORIZON_SOURCE_DIR: ${{ vars.HORIZON_SOURCE_DIR }}
+
+jobs:
+  deploy:
+    name: ${{ github.event_name == 'pull_request' && 'Deploy preview' || 'Deploy production' }}
+    # Fork pull requests never run with the Horizon API key.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.action != 'closed' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out the commit to deploy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Build and deploy on FastMCP Gateway
+        run: sh scripts/deploy-to-horizon.sh
+        env:
+          HORIZON_API_KEY: ${{ secrets.HORIZON_API_KEY }}
+
+  remove-preview:
+    name: Remove preview
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Run the script from the base branch, not the closed pull request.
+      - name: Check out the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Remove the preview target
+        run: sh scripts/deploy-to-horizon.sh
+        env:
+          HORIZON_API_KEY: ${{ secrets.HORIZON_API_KEY }}
